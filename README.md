@@ -30,56 +30,31 @@ With packer:
 
 ```lua
 use {
-  "jghauser/kitty-runner.nvim",
+  "rlav440/kitty-runner.nvim",
   config = function()
     require("kitty-runner").setup()
   end
 }
 ```
 
-## Configuration
+## Requirements
 
-The setup function allows adjusting various settings. By default it sets the following:
+The runner is a kitty window in the same tab as nvim, driven through kitty remote control. kitty.conf needs:
+
+```conf
+allow_remote_control yes
+enabled_layouts splits
+```
+
+Each nvim owns its own runner, tracked by kitty window id, so several nvim instances can run side by side. The runner opens as a bar across the full width of the bottom of the tab.
+
+## Configuration
 
 ```lua
 require("kitty-runner").setup({
-  -- name of the kitty terminal:
-  runner_name = "kitty-runner-" .. uuid,
-  -- kitty arguments when sending lines/command:
-  run_cmd = {"send-text", "--"},
-  -- kitty arguments when killing a runner:
-  kill_cmd = {"close-window"},
   -- use default keymaps:
   use_keymaps = true,
-  -- the port used to communicate with the kitty terminal:
-  kitty_port = "unix:/tmp/kitty-" .. uuid,
-  -- the type of window that kitty will create:
-  -- - os-window = a new window
-  -- - window = a new split within the current window (see below)
-  -- - More info: https://sw.kovidgoyal.net/kitty/glossary/#term-os_window
-  mode = "os-window"
+  -- fraction of the tab height taken by the runner bar:
+  runner_height = 0.2,
 })
-```
-
-### Window Mode
-
-By default `kitty-runner` will open OS level windows, if you would like to open "kitty windows" or splits inside your current window you can configure like so:
-
-
-```lua
-local opts = require("kitty-runner.config").window_config
-require("kitty-runner").setup(opts)
-```
-
-...which will setup the following:
-
-```lua
-{
-  runner_name = "kitty-runner-" .. uuid,
-  run_cmd = { "send-text", "--match=title:" .. "kitty-runner-" .. uuid },
-  kill_cmd = { "close-window", "--match=title:" .. "kitty-runner-" .. uuid },
-  use_keymaps = true,
-  kitty_port = "unix:/tmp/kitty",
-  mode = "window"
-}
 ```

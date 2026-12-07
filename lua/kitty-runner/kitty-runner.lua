@@ -1,37 +1,73 @@
 --
 -- KITTY RUNNER
 --
-
-
+-- Each nvim owns one runner, tracked by kitty window id, shown as a bar
+-- along the bottom edge of the tab (requires kitty's splits layout).
 
 local config = require("kitty-runner.config")
-local fn = vim.fn
-local loop = vim.loop
 
 local M = {}
 
 local whole_command
-local runner_is_open = false
+local runner_id
 
-local function send_kitty_command(cmd_args, command)
-  local args = { "@" }
-  for _, v in pairs(cmd_args) do
-    table.insert(args, v)
+local function kitty(args)
+  local result = vim.system(vim.list_extend({ "kitty", "@" }, args), { text = true }):wait()
+  return result.code == 0, vim.trim(result.code == 0 and result.stdout or result.stderr)
+end
+
+local function window_lines(ids)
+  local match = "id:" .. table.concat(ids, " or id:")
+  local ok, out = kitty({ "ls", "--match=" .. match })
+  local lines = {}
+  if not ok then return lines end
+  for _, os_window in ipairs(vim.json.decode(out)) do
+    for _, tab in ipairs(os_window.tabs) do
+      for _, window in ipairs(tab.windows) do
+        lines[tostring(window.id)] = window.lines
+      end
+    end
   end
-  table.insert(args, command)
-  loop.spawn("kitty", {
-    args = args,
+  return lines
+end
+
+local function resize_to_bar(nvim_id)
+  local lines = window_lines({ runner_id, nvim_id })
+  local runner, above = lines[runner_id], lines[nvim_id]
+  if not (runner and above) then return end
+  local target = math.max(1, math.floor((runner + above) * config.runner_height + 0.5))
+  kitty({ "resize-window", "--match=id:" .. runner_id, "--axis=vertical", "--increment=" .. (target - runner) })
+end
+
+function M.is_window()
+  if runner_id and not kitty({ "ls", "--match=id:" .. runner_id }) then
+    runner_id = nil
+  end
+  return runner_id ~= nil
+end
+
+function M.open_runner()
+  if M.is_window() then return end
+  local nvim_id = vim.env.KITTY_WINDOW_ID
+  local ok, id = kitty({
+    "launch", "--type=window", "--title=runner:" .. nvim_id,
+    "--location=hsplit", "--next-to=id:" .. nvim_id,
+    "--env=KITTYRUNNER=1", "--cwd=" .. vim.fn.getcwd(),
   })
+  if not ok then
+    vim.notify("Could not open the kitty runner: " .. id, vim.log.levels.ERROR)
+    return
+  end
+  runner_id = id
+  kitty({ "action", "--match=id:" .. runner_id, "layout_action", "move_to_screen_edge", "bottom" })
+  resize_to_bar(nvim_id)
+  kitty({ "focus-window", "--match=id:" .. nvim_id })
 end
 
 local function open_and_or_send(command)
-  if runner_is_open == true then
-    send_kitty_command(config["run_cmd"], command)
-  else
-    M.open_runner()
-    -- TODO: fix this hack
-    os.execute("sleep .3")
-    send_kitty_command(config["run_cmd"], command)
+  M.open_runner()
+  if runner_id then
+    kitty({ "send-text", "--match=id:" .. runner_id, "--", command })
   end
 end
 
@@ -47,50 +83,15 @@ local function prepare_command(region)
   else
     lines = vim.api.nvim_buf_get_lines(0, region[1] - 1, region[2], true)
   end
-  local command = table.concat(lines, "\r") .. "\r"
-  return command
+  return table.concat(lines, "\r") .. "\r"
 end
 
 function M.send_command(command)
-  local exec_cmd = command .. "\r"
-  open_and_or_send(exec_cmd)
-end
-
-function M.is_window()
-  return runner_is_open
-end
-
-function M.open_runner()
-  if runner_is_open == false then
-    if config["mode"] == "os-window" then
-      loop.spawn("kitty", {
-        args = {
-          "-o",
-          "allow_remote_control=yes",
-          "--listen-on=" .. config["kitty_port"],
-          "--title=" .. config["runner_name"],
-        },
-      })
-      runner_is_open = true
-    elseif config["mode"] == "window" then
-      loop.spawn("kitty", {
-        args = {
-          "@",
-          "launch",
-          "--title=Kitty_runner",
-          "--env", "KITTYRUNNER=1",
-          "--keep-focus",
-          "--cwd=" .. vim.fn.getcwd()
-        },
-      })
-      runner_is_open = true
-    end
-  end
+  open_and_or_send(command .. "\r")
 end
 
 function M.run_command(region)
   whole_command = prepare_command(region)
-  -- delete visual selection marks
   vim.cmd([[delm <>]])
   open_and_or_send(whole_command)
 end
@@ -102,23 +103,23 @@ function M.re_run_command()
 end
 
 function M.prompt_run_command()
-  fn.inputsave()
-  local command = fn.input("Command: ")
-  fn.inputrestore()
+  vim.fn.inputsave()
+  local command = vim.fn.input("Command: ")
+  vim.fn.inputrestore()
   whole_command = command .. "\r"
   open_and_or_send(whole_command)
 end
 
 function M.kill_runner()
-  if runner_is_open == true then
-    send_kitty_command(config["kill_cmd"], nil)
-    runner_is_open = false
+  if M.is_window() then
+    kitty({ "close-window", "--match=id:" .. runner_id })
+    runner_id = nil
   end
 end
 
 function M.clear_runner()
-  if runner_is_open == true then
-    send_kitty_command(config["run_cmd"], "")
+  if M.is_window() then
+    kitty({ "send-text", "--match=id:" .. runner_id, "--", "clear\r" })
   end
 end
 
