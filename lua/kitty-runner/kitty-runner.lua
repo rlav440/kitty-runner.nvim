@@ -16,27 +16,37 @@ local function kitty(args)
   return result.code == 0, vim.trim(result.code == 0 and result.stdout or result.stderr)
 end
 
-local function window_lines(ids)
+local function windows(ids)
   local match = "id:" .. table.concat(ids, " or id:")
   local ok, out = kitty({ "ls", "--match=" .. match })
-  local lines = {}
-  if not ok then return lines end
+  local found = {}
+  if not ok then return found end
   for _, os_window in ipairs(vim.json.decode(out)) do
     for _, tab in ipairs(os_window.tabs) do
       for _, window in ipairs(tab.windows) do
-        lines[tostring(window.id)] = window.lines
+        found[tostring(window.id)] = window
       end
     end
   end
-  return lines
+  return found
 end
 
 local function resize_to_bar(nvim_id)
-  local lines = window_lines({ runner_id, nvim_id })
-  local runner, above = lines[runner_id], lines[nvim_id]
+  local found = windows({ runner_id, nvim_id })
+  if not (found[runner_id] and found[nvim_id]) then return end
+  local runner, above = found[runner_id].lines, found[nvim_id].lines
   if not (runner and above) then return end
   local target = math.max(1, math.floor((runner + above) * config.runner_height + 0.5))
   kitty({ "resize-window", "--match=id:" .. runner_id, "--axis=vertical", "--increment=" .. (target - runner) })
+end
+
+-- The process group holding the runner's terminal while a command runs; at_prompt comes from kitty's shell integration.
+local function foreground_job()
+  local window = windows({ runner_id })[runner_id]
+  if not window or window.at_prompt then return nil end
+  local out = vim.system({ "ps", "-o", "tpgid=", "-p", tostring(window.pid) }, { text = true }):wait().stdout
+  local pgid = tonumber(out)
+  if pgid and pgid > 0 then return pgid end
 end
 
 function M.is_window()
@@ -115,6 +125,14 @@ function M.kill_runner()
     kitty({ "close-window", "--match=id:" .. runner_id })
     runner_id = nil
   end
+end
+
+function M.terminate()
+  if not M.is_window() then return end
+  local job = foreground_job()
+  if not job then return end
+  vim.uv.kill(-job, "sigterm")
+  vim.wait(2000, function() return foreground_job() == nil end, 20)
 end
 
 function M.clear_runner()
